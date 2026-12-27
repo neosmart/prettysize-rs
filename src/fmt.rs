@@ -82,6 +82,29 @@ impl Unit {
         }
     }
 
+    /// The number of bytes in one of this unit.
+    const fn bytes(&self) -> u64 {
+        use self::Unit::*;
+
+        (match self {
+            Byte => BYTE,
+
+            Kilobyte => KILOBYTE,
+            Megabyte => MEGABYTE,
+            Gigabyte => GIGABYTE,
+            Terabyte => TERABYTE,
+            Petabyte => PETABYTE,
+            Exabyte => EXABYTE,
+
+            Kibibyte => KIBIBYTE,
+            Mebibyte => MEBIBYTE,
+            Gibibyte => GIBIBYTE,
+            Tebibyte => TEBIBYTE,
+            Pebibyte => PEBIBYTE,
+            Exbibyte => EXBIBYTE,
+        }) as u64
+    }
+
     fn format(&self, fmt: &mut fmt::Formatter, bytes: u64, style: &Style) -> fmt::Result {
         match (&style, bytes) {
             (&Style::Default, _) => match &self {
@@ -276,18 +299,21 @@ impl<T: sealed::FormatterSize> SizeFormatter<T> {
             }
         };
 
-        let rule = match self.base {
-            Base::Base2 => match BASE2_RULES.binary_search_by_key(&bytes, |rule| rule.less_than) {
-                Ok(index) => &BASE2_RULES[index + 1],
-                Err(index) => &BASE2_RULES[index],
-            },
-            Base::Base10 => {
-                match BASE10_RULES.binary_search_by_key(&bytes, |rule| rule.less_than) {
-                    Ok(index) => &BASE10_RULES[index + 1],
-                    Err(index) => &BASE10_RULES[index],
-                }
-            }
+        let rules: &[FormatRule] = match self.base {
+            Base::Base2 => &BASE2_RULES,
+            Base::Base10 => &BASE10_RULES,
         };
+        let mut index = match rules.binary_search_by_key(&bytes, |rule| rule.less_than) {
+            Ok(index) => index + 1,
+            Err(index) => index,
+        };
+        // Rounding to the selected scale can carry the value up to the upper bound of its rule
+        // (e.g. 1,048,575 bytes is 1023.999 KiB, which would be printed as "1024 KiB"), in which
+        // case the value is printed with the next rule instead ("1.00 MiB").
+        while index + 1 < rules.len() && rules[index].rounds_up(bytes, self.scale) {
+            index += 1;
+        }
+        let rule = &rules[index];
 
         (rule.formatter)(fmt, bytes, self.scale)?;
         rule.unit.format(fmt, bytes, &self.style)?;
@@ -391,6 +417,52 @@ struct FormatRule {
     less_than: u64,
     formatter: fn(&mut fmt::Formatter, bytes: u64, scale: Option<usize>) -> fmt::Result,
     unit: Unit,
+}
+
+impl FormatRule {
+    /// Returns `true` if formatting `bytes` with this rule rounds the printed value up to the
+    /// upper bound of the rule (`less_than`, expressed in the rule's unit).
+    fn rounds_up(&self, bytes: u64, scale: Option<usize>) -> bool {
+        /// Parses the integer part of the formatted value without allocating.
+        struct IntegerPart {
+            value: u64,
+            done: bool,
+        }
+
+        impl fmt::Write for IntegerPart {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                for c in s.bytes() {
+                    match c {
+                        b'0'..=b'9' if !self.done => {
+                            self.value = self
+                                .value
+                                .saturating_mul(10)
+                                .saturating_add((c - b'0') as u64);
+                        }
+                        _ => self.done = true,
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        struct Render<'a>(&'a FormatRule, u64, Option<usize>);
+
+        impl fmt::Display for Render<'_> {
+            fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
+                (self.0.formatter)(fmt, self.1, self.2)
+            }
+        }
+
+        let mut integer_part = IntegerPart {
+            value: 0,
+            done: false,
+        };
+        if fmt::write(&mut integer_part, format_args!("{}", Render(self, bytes, scale))).is_err() {
+            return false;
+        }
+        integer_part.value >= self.less_than / self.unit.bytes()
+    }
 }
 
 const BASE10_RULES: [FormatRule; 17] = [
