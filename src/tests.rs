@@ -18,6 +18,61 @@ fn negative_tests() {
 }
 
 #[test]
+fn rounding_does_not_overflow_unit() {
+    use crate::fmt::Base;
+
+    // Values just below a unit boundary should not be rounded up to "1024 KiB", "1000 KB", etc.
+    assert_eq!("1.00 MiB", format!("{}", Size::from_bytes(1024 * 1024 - 1)));
+    assert_eq!("1.00 GiB", format!("{}", Size::from_bytes(1024 * 1024 * 1024 - 1)));
+    assert_eq!("10.0 KiB", format!("{}", Size::from_bytes(10 * 1024 - 1)));
+    assert_eq!("100 KiB", format!("{}", Size::from_bytes(100 * 1024 - 1)));
+    assert_eq!(
+        "1.00 MB",
+        Size::from_bytes(999_999)
+            .format()
+            .with_base(Base::Base10)
+            .to_string()
+    );
+    assert_eq!(
+        "10.0 KB",
+        Size::from_bytes(9_999)
+            .format()
+            .with_base(Base::Base10)
+            .to_string()
+    );
+    assert_eq!(
+        "100 KB",
+        Size::from_bytes(99_999)
+            .format()
+            .with_base(Base::Base10)
+            .to_string()
+    );
+
+    // The same applies when an explicit scale is requested
+    assert_eq!(
+        "1.00 MiB",
+        Size::from_bytes(1024 * 1024 - 1)
+            .format()
+            .with_scale(Some(2))
+            .to_string()
+    );
+    assert_eq!(
+        "1 MiB",
+        Size::from_bytes(1024 * 1024 - 1)
+            .format()
+            .with_scale(Some(0))
+            .to_string()
+    );
+    assert_eq!(
+        "1023.999 KiB",
+        Size::from_bytes(1024 * 1024 - 1)
+            .format()
+            .with_scale(Some(3))
+            .to_string()
+    );
+}
+
+#[test]
 fn integral_limits() {
     assert_eq!("8 EiB", format!("{}", Size::from_bytes(i64::MAX)));
     assert_eq!("-8 EiB", format!("{}", Size::from_bytes(i64::MIN)));
